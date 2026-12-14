@@ -1,0 +1,10 @@
+{
+  "name": "webcalc-site",
+  "private": true,
+  "scripts": {
+    "vendor": "mkdir -p public/vendor && cp node_modules/mathjs/lib/browser/math.js public/vendor/math.js",
+    "test": "node --test test/*.test.js",
+    "predeploy": "npm run vendor"
+  },
+  "devDependencies": { "mathjs": "12.4.3" }
+}

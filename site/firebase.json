@@ -1,0 +1,18 @@
+{
+  "hosting": {
+    "public": "public",
+    "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+    "rewrites": [
+      { "source": "/api/fetch", "function": { "functionId": "fetchPage", "region": "us-central1" } },
+      { "source": "/api/wolfram", "function": { "functionId": "wolfram", "region": "us-central1" } }
+    ],
+    "headers": [
+      { "source": "**", "headers": [
+        { "key": "Permissions-Policy", "value": "serial=(self)" },
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Content-Security-Policy", "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://en.wikipedia.org https://hacker-news.firebaseio.com https://geocoding-api.open-meteo.com https://api.open-meteo.com https://api.dictionaryapi.dev; img-src 'self' data:" }
+      ] }
+    ]
+  },
+  "functions": [{ "source": "functions", "codebase": "default", "runtime": "nodejs20" }]
+}
