@@ -56,7 +56,8 @@
       <div><label for="key">Access key (for the proxy)</label><input id="key" type="password" autocomplete="off" placeholder="only if you deployed the proxy"></div>
       <div><label for="units">Weather units</label><select id="units"><option value="f">Fahrenheit, mph</option><option value="c">Celsius, km/h</option></select></div>
     </div>
-    <p class="small">Proxy: <b id="proxy">checking...</b>. Without it, Wikipedia, Hacker News, weather, dictionary and the math solver still work. Arbitrary websites, web search, NPR and Wolfram|Alpha need it.</p>
+    <p style="margin-top:14px"><label style="display:flex;gap:8px;align-items:flex-start;color:var(--text)"><input id="reader" type="checkbox" style="width:auto;margin-top:5px"><span>Use the free Reader service for other websites (no proxy needed). <span class="small">r.jina.ai fetches the page for you, so it sees the addresses you visit. Limit about 20 pages a minute.</span></span></label></p>
+    <p class="small">Proxy: <b id="proxy">checking...</b>. Wikipedia, Hacker News, weather, dictionary and the math solver always work. With Reader on, typed addresses, links, search and NPR work too. Only Wolfram|Alpha needs the proxy, because its key has to stay secret.</p>
   </section>
 
   <section>

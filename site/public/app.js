@@ -25,12 +25,16 @@
   keyInput.value = ls.get("webcalc.key") || "";
   unitsSel.value = ls.get("webcalc.units") || ((navigator.language || "").toLowerCase() === "en-us" ? "f" : "c");
   keyInput.addEventListener("change", () => { ls.set("webcalc.key", keyInput.value.trim()); probeProxy(); });
+  const readerBox = $("reader");
+  readerBox.checked = ls.get("webcalc.reader") !== "0";
+  readerBox.addEventListener("change", () => { ls.set("webcalc.reader", readerBox.checked ? "1" : "0"); env.readerOn = readerBox.checked; });
   unitsSel.addEventListener("change", () => { ls.set("webcalc.units", unitsSel.value); bridge.env.units = unitsSel.value; });
 
   /* ---- fetch helpers ---- */
   const env = {
     units: unitsSel.value,
     proxyOn: false,
+    readerOn: readerBox.checked,
     store: { get: (k) => ls.get("webcalc." + k), set: (k, v) => ls.set("webcalc." + k, v) },
     log,
     write: (line) => writeLine(line),
@@ -39,26 +43,58 @@
       const r = window.math.evaluate(expr);
       return typeof r === "function" ? "function" : window.math.format(r, { precision: 12 });
     },
+    /* Direct first (fast, no proxy cost). If the network refuses it, say a school filter, go through the proxy,
+       so the computer only ever needs to reach this site. */
     async fetchJson(url) {
-      const r = await fetch(url);
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      return r.json();
+      try {
+        const r = await fetch(url);
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return await r.json();
+      } catch (e) {
+        if (!env.proxyOn || /^HTTP 4/.test(e.message)) throw e;
+        log("direct fetch failed, using proxy: " + url.slice(0, 60));
+        const got = await env.fetchText(url);
+        return JSON.parse(got.text);
+      }
     },
-    async fetchText(url) {
-      if (!env.proxyOn) throw new Error("Needs the proxy. See Setup.");
-      const r = await fetch("/api/fetch?url=" + encodeURIComponent(url), { headers: { "x-webcalc-key": keyInput.value.trim() } });
-      const t = await r.text();
-      if (!r.ok) throw new Error(r.status === 401 ? "access key wrong" : t.slice(0, 36));
-      return t;
+    /* one retry for a flaky network or a 502/504 from the proxy; never for a wrong key or a refused address */
+    async fetchText(url, opts) {
+      if (!env.proxyOn) {
+        if (!env.readerOn) throw new Error("Turn on Reader or the proxy");
+        return readerFetch(url);
+      }
+      const q = "/api/fetch?url=" + encodeURIComponent(url) + (opts && opts.fresh ? "&fresh=1" : "");
+      for (let attempt = 0; ; attempt++) {
+        let r;
+        try { r = await fetch(q, { headers: { "x-webcalc-key": keyInput.value.trim() } }); }
+        catch (e) { if (attempt === 0) continue; throw new Error("network error"); }
+        const t = await r.text();
+        if (r.ok) return { text: t, finalUrl: r.headers.get("x-final-url") || url };
+        if ((r.status === 502 || r.status === 504) && attempt === 0) continue;
+        if (r.status === 401) throw new Error("access key wrong");
+        if (r.status === 429) throw new Error("too fast, wait a bit");
+        throw new Error(t.slice(0, 36) || "HTTP " + r.status);
+      }
     },
     async wolfram(q) {
-      if (!env.proxyOn) throw new Error("Needs the proxy. See Setup.");
+      if (!env.proxyOn) throw new Error("Wolfram needs the proxy");
       const r = await fetch("/api/wolfram?i=" + encodeURIComponent(q), { headers: { "x-webcalc-key": keyInput.value.trim() } });
       const t = await r.text();
-      if (!r.ok) throw new Error(r.status === 401 ? "access key wrong" : t.slice(0, 36));
+      if (!r.ok) throw new Error(r.status === 401 ? "access key wrong" : r.status === 429 ? "too fast, wait a bit" : t.slice(0, 36));
       return t;
     },
   };
+  /* No proxy: the free Reader service fetches the page and returns markdown. It sees the addresses you visit. */
+  async function readerFetch(url) {
+    let r;
+    try { r = await fetch("https://r.jina.ai/" + url); }
+    catch (e) { throw new Error("Reader unreachable"); }
+    const t = await r.text();
+    if (r.status === 429) throw new Error("Reader busy, wait a minute");
+    if (!r.ok) throw new Error("Reader error " + r.status);
+    return WebcalcBridge.readerToHtml(t, url);
+  }
+
   const bridge = new WebcalcBridge.Bridge(env);
 
   /* The proxy only exists once the Functions are deployed, so find out whether it answers. */

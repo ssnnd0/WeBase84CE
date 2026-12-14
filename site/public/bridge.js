@@ -9,7 +9,7 @@
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";
 
-  const COLS = 39, MAX_ROWS = 300, MAX_SPANS = 200, MAX_LINKS = 255;
+  const COLS = 39, MAX_ROWS = 300, MAX_SPANS = 200, MAX_LINKS = 255, MAX_TABS = 5;
 
   /* ------------------------------------------------------------ text utils */
   const ENT = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "-", mdash: "--",
@@ -256,10 +256,52 @@
      */
     constructor(env) {
       this.env = env;
-      this.page = null;      /* {title,url,rows,spans,links} */
-      this.back = [];        /* previous {url} or {kind,arg} */
-      this.cur = null;       /* how to redo the current page */
+      this.tabs = [this.newTab()];   /* each tab: page {title,url,rows,spans,links}, back stack, cur (how to redo it) */
+      this.ti = 0;
       this.queue = Promise.resolve();
+    }
+
+    newTab() { return { page: null, back: [], cur: null }; }
+    get page() { return this.tabs[this.ti].page; }
+    set page(v) { this.tabs[this.ti].page = v; }
+    get back() { return this.tabs[this.ti].back; }
+    get cur() { return this.tabs[this.ti].cur; }
+    set cur(v) { this.tabs[this.ti].cur = v; }
+
+    /* Q <active>|<title>|<title>...  (titles cut to 8 characters, at most 5 tabs) */
+    sendTabs() {
+      const t = this.tabs.map((x) => ascii(x.page ? x.page.title : "New").replace(/\|/g, "/").slice(0, 8));
+      this.send("Q " + this.ti + "|" + t.join("|"));
+    }
+
+    newTabCmd() {
+      if (this.tabs.length >= MAX_TABS) return this.fail("5 tabs is the limit");
+      this.tabs.push(this.newTab());
+      this.ti = this.tabs.length - 1;
+      this.sendTabs(); this.send("W"); this.ok();
+    }
+
+    switchTab(i) {
+      if (!(i >= 0 && i < this.tabs.length)) return this.fail("no such tab");
+      this.ti = i;
+      this.showCurrent();
+    }
+
+    closeTab(i) {
+      if (!(i >= 0 && i < this.tabs.length)) return this.fail("no such tab");
+      if (this.tabs.length === 1) this.tabs[0] = this.newTab();
+      else {
+        this.tabs.splice(i, 1);
+        if (this.ti > i || this.ti >= this.tabs.length) this.ti = Math.max(0, this.ti - 1);
+      }
+      this.showCurrent();
+    }
+
+    /* show whatever the active tab holds: its page again, or the home grid when empty */
+    showCurrent() {
+      const p = this.page;
+      if (p) this.showPage(p, this.cur);
+      else { this.sendTabs(); this.send("W"); this.ok(); }
     }
 
     send(s) { this.env.write(s); }
@@ -295,12 +337,16 @@
         case "YO": await this.openHist(parseInt(arg, 10)); break;
         case "YD": this.delHist(parseInt(arg, 10)); break;
         case "M": this.about(); break;
+        case "TA": this.newTabCmd(); break;
+        case "TW": this.switchTab(parseInt(arg, 10)); break;
+        case "TX": this.closeTab(parseInt(arg, 10)); break;
         default: this.fail("unknown command");
       }
     }
 
     hello() {
       this.send("V WEBCALC bridge 1");
+      this.sendTabs();
       this.send("H " + TILES.length);
       for (const t of TILES) this.send("I " + t.kind + t.glyph + "|" + t.prompt + "|" + t.label);
       this.ok();
@@ -310,6 +356,7 @@
     showPage(p, redo) {
       this.page = p;
       this.cur = redo;
+      this.sendTabs();
       this.send("T " + ascii(p.title).slice(0, 38));
       if (p.url) this.send("U " + ascii(p.url).slice(0, 60));
       for (const r of p.rows) this.send("R " + (r.style || " ") + r.text);
@@ -331,6 +378,12 @@
     }
 
     /* ---- navigation ---- */
+    /* fetchText may return a string or {text, finalUrl}; links on a redirected page resolve against finalUrl */
+    async getHtml(url, opts) {
+      const r = await this.env.fetchText(url, opts);
+      return typeof r === "string" ? { text: r, finalUrl: url } : { text: r.text, finalUrl: r.finalUrl || url };
+    }
+
     normalizeUrl(s) {
       s = s.trim();
       if (!s) return null;
@@ -342,12 +395,12 @@
     async go(input, pushBack) {
       let url = this.normalizeUrl(input);
       if (!url) { await this.search(input); return; }
-      const html = await this.env.fetchText(url, { via: "proxy" });
-      const p = htmlToPage(html, url);
-      p.url = url;
+      const got = await this.getHtml(url, { via: "proxy" });
+      const p = htmlToPage(got.text, got.finalUrl);
+      p.url = got.finalUrl;
       if (pushBack && this.cur) this.back.push(this.cur);
       this.pushHistory(p);
-      this.showPage(p, { type: "url", url });
+      this.showPage(p, { type: "url", url: got.finalUrl });
     }
 
     async follow(n) {
@@ -369,8 +422,8 @@
 
     async redo(c) {
       if (c.type === "url") {
-        const html = await this.env.fetchText(c.url, { via: "proxy", fresh: true });
-        const p = htmlToPage(html, c.url); p.url = c.url;
+        const got = await this.getHtml(c.url, { via: "proxy", fresh: true });
+        const p = htmlToPage(got.text, got.finalUrl); p.url = got.finalUrl;
         this.showPage(p, c);
       } else if (c.type === "preset") {
         await this.runPreset(c.id, c.arg, false);
@@ -409,8 +462,8 @@
     async search(q, quiet) {
       if (!q) return this.fail("empty search");
       const url = "https://html.duckduckgo.com/html/?q=" + enc(q);
-      const html = await this.env.fetchText(url, { via: "proxy" });
-      const p = htmlToPage(html, url);
+      const got = await this.getHtml(url, { via: "proxy" });
+      const p = htmlToPage(got.text, got.finalUrl);
       p.title = "Search: " + q;
       p.url = null;
       if (quiet) return p;
@@ -509,9 +562,9 @@
 
     async npr() {
       const url = "https://text.npr.org/";
-      const html = await this.env.fetchText(url, { via: "proxy" });
-      const p = htmlToPage(html, url);
-      p.title = "NPR News"; p.url = url;
+      const got = await this.getHtml(url, { via: "proxy" });
+      const p = htmlToPage(got.text, got.finalUrl);
+      p.title = "NPR News"; p.url = got.finalUrl;
       return p;
     }
 
@@ -555,12 +608,57 @@
         { style: " ", text: "+ and -   page down / up" },
         { style: " ", text: "Y=        type an address" },
         { style: " ", text: "Clear/Graph  home" }, { style: " ", text: "" },
-        { style: "-", text: this.env.proxyOn ? "Proxy: on (any site works)" : "Proxy: off (open APIs only)" },
+        { style: "-", text: this.env.proxyOn ? "Proxy: on (any site works)" : this.env.readerOn ? "Reader: on (no proxy needed)" : "Proxy and Reader: off" },
         { style: "-", text: "Protocol v1" },
       ];
       this.showPage({ title: "About", rows, spans: [], links: [], url: null }, this.cur);
     }
   }
 
-  return { Bridge, htmlToPage, textPage, ascii, decode, TILES, COLS };
+  /*
+   * Reader mode, for use without the proxy: r.jina.ai returns a page as markdown and allows browser requests.
+   * This turns that markdown back into simple HTML so htmlToPage can lay it out. No script ever runs: it is text only.
+   */
+  function readerToHtml(md, fallbackUrl) {
+    md = String(md).replace(/\r/g, "");
+    let title = "", source = fallbackUrl;
+    const head = /^(?:Title|URL Source|Published Time|Warning|Markdown Content):.*$/;
+    const lines = md.split("\n");
+    let i = 0;
+    for (; i < lines.length && i < 12; i++) {
+      const l = lines[i];
+      if (l.trim() === "") continue;
+      if (!head.test(l)) break;
+      let m;
+      if ((m = /^Title:\s*(.*)$/.exec(l))) title = m[1].trim();
+      if ((m = /^URL Source:\s*(\S+)/.exec(l))) source = m[1];
+    }
+    const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const inline = (t) => {
+      t = esc(t);
+      t = t.replace(/!\[([^\]]*)\]\([^)]*\)/g, (m, alt) => (alt.trim() ? "[" + alt.trim().slice(0, 30) + "]" : ""));
+      t = t.replace(/\[((?:[^\[\]]|\[[^\]]*\])*)\]\(([^)\s]+)(?:\s+&quot;[^)]*?&quot;|\s+"[^)]*?")?\)/g, (m, text, url) => `<a href="${url.replace(/"/g, "%22")}">${text}</a>`);
+      return t.replace(/(\*\*|__)(.+?)\1/g, "$2").replace(/(^|[^\w*])\*([^*\s][^*]*)\*(?!\w)/g, "$1$2").replace(/`([^`]*)`/g, "$1");
+    };
+    const out = [];
+    let fence = false, para = [];
+    const flush = () => { if (para.length) out.push("<p>" + para.join(" ") + "</p>"); para = []; };
+    for (; i < lines.length; i++) {
+      const l = lines[i];
+      if (/^\s*```/.test(l)) { flush(); out.push(fence ? "</pre>" : "<pre>"); fence = !fence; continue; }
+      if (fence) { out.push(esc(l)); continue; }
+      let m;
+      if (l.trim() === "") { flush(); continue; }
+      if ((m = /^(#{1,6})\s+(.*)$/.exec(l))) { flush(); out.push(`<h${m[1].length}>${inline(m[2].replace(/\s*#+\s*$/, ""))}</h${m[1].length}>`); continue; }
+      if ((m = /^\s*>\s?(.*)$/.exec(l))) { flush(); out.push("<blockquote>" + inline(m[1]) + "</blockquote>"); continue; }
+      if ((m = /^\s*(?:[*+-]|\d+\.)\s+(.*)$/.exec(l))) { flush(); out.push("<li>" + inline(m[1]) + "</li>"); continue; }
+      if (/^\s*(?:-{3,}|={3,}|\*{3,})\s*$/.test(l)) { flush(); out.push("<hr>"); continue; }
+      para.push(inline(l.trim()));
+    }
+    flush();
+    if (fence) out.push("</pre>");
+    return { text: `<html><head><title>${esc(title)}</title></head><body>${out.join("\n")}</body></html>`, finalUrl: source };
+  }
+
+  return { Bridge, htmlToPage, textPage, readerToHtml, ascii, decode, TILES, COLS };
 });
